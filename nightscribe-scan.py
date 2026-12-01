@@ -258,6 +258,16 @@ DEC_CENTER_TOLERANCE = 0.03  # (L-R)/(L+R) within this = centered
 DEC_MAX_CORRECTIONS = 8
 DEC_NUDGE_SPEED    = 3.0
 DEC_SETTLE_TIME    = 0.3
+# Sign/sensitivity probe and bounds for the left/right loop. The loop learns
+# the Dec direction empirically from a short probe nudge instead of assuming
+# it: with the old fixed sign, a camera orientation, Dec-axis polarity or
+# meridian side that reversed the response turned the loop into positive
+# feedback, and it walked the Sun out of the slit without noticing.
+DEC_PROBE_ARCSEC     = 60.0   # size of the sign/sensitivity probe (arcsec)
+DEC_MIN_RESPONSE     = 0.005  # min |offset| change over the probe to trust it
+DEC_MAX_STEP_ARCSEC  = 120.0  # max Dec correction per iteration (arcsec)
+DEC_MAX_TOTAL_ARCSEC = 600.0  # max total Dec move from the start (arcsec)
+DEC_DIVERGE_MARGIN   = 0.02   # |offset| growth that counts as divergence
 
 # ── 5. Mosaic (optional) ──────────────────────────────────────────────────────
 # 5a. Geometry and session
@@ -408,6 +418,11 @@ CONFIG_SCHEMA = [
         ("DEC_MAX_CORRECTIONS", "Max Dec nudges per centring."),
         ("DEC_NUDGE_SPEED", "Dec nudge multiplier."),
         ("DEC_SETTLE_TIME", "Seconds to settle after a nudge."),
+        ("DEC_PROBE_ARCSEC", "Sign/sensitivity probe size for Dec centring (arcsec)."),
+        ("DEC_MIN_RESPONSE", "Min |offset| change over the probe to trust it."),
+        ("DEC_MAX_STEP_ARCSEC", "Max Dec correction per iteration (arcsec)."),
+        ("DEC_MAX_TOTAL_ARCSEC", "Max total Dec move from the start (arcsec)."),
+        ("DEC_DIVERGE_MARGIN", "|offset| growth that counts as divergence."),
         ("DEC_DRIFT_TOL_ARCSEC", "Re-centre Dec between scans if it drifts more."),
     ]),
     ("mosaic", [
@@ -1226,6 +1241,54 @@ def find_solar_limb(max_search=None):
         watcher.stop()
 
 # ── Dec centering ─────────────────────────────────────────────────────────────
+def _dec_offset():
+    """Current (L-R)/(L+R) half-frame imbalance, or None if unusable.
+
+    The normalised imbalance is in [-1, +1]; dividing by (L+R) cancels the
+    overall brightness so the value does not depend on exposure. Positive
+    means the left half is brighter (the Sun is pushed toward the left of the
+    slit), negative means the right half is brighter.
+    """
+    means = measure_left_right_means()
+    if means is None:
+        return None
+    l, r = means
+    denom = l + r
+    if denom <= 0:
+        # Both halves dark — off-disk or fully clipped. No usable signal.
+        return None
+    return (l - r) / denom
+
+
+def _dec_nudge(seconds, moveaxis_sign):
+    """Timed nudge on the Dec axis and settle.
+
+    ``moveaxis_sign`` is the MoveAxis(1) direction (+1/-1) learned from the
+    probe, so the caller can work in Dec space without knowing the mount's
+    polarity.
+    """
+    mount.MoveAxis(1, moveaxis_sign * DEC_NUDGE_SPEED)
+    time.sleep(seconds)
+    mount.Stop()
+    # Brief settle pause so the next _dec_offset() reads a mechanically-still
+    # frame rather than one mid-vibration.
+    time.sleep(DEC_SETTLE_TIME)
+
+
+def _dec_move_to(target_deg, moveaxis_sign):
+    """Best-effort move of the Dec axis back to ``target_deg``.
+
+    Used to undo a failed centring so a bad loop does not leave the Sun off
+    the slit centre for the following scans.
+    """
+    err = (target_deg - mount.Dec) * 3600.0
+    if abs(err) < 2.0:
+        return
+    seconds = min(abs(err) / (DEC_NUDGE_SPEED * SIDEREAL),
+                  DEC_MAX_TOTAL_ARCSEC / (DEC_NUDGE_SPEED * SIDEREAL))
+    _dec_nudge(max(0.1, seconds), moveaxis_sign if err > 0 else -moveaxis_sign)
+
+
 def center_dec():
     """Nudge Dec until left-half and right-half means are balanced.
 
@@ -1234,56 +1297,104 @@ def center_dec():
     mean brightness. If the sun is offset in Dec, one half is brighter than
     the other; we nudge Dec toward the dimmer side and re-measure.
 
+    The correction direction is *learned* from the response to a short probe
+    nudge, so it adapts to the camera orientation, the Dec-axis polarity and a
+    meridian flip. The old code hard-coded the direction; when the setup
+    reversed the response that turned the loop into positive feedback and it
+    walked the Sun out of the slit while still reporting nothing wrong. If the
+    probe shows the metric does not respond to Dec (the disk overfills the
+    slit, or the wrong axis) or the loop diverges, Dec is restored and False
+    is returned.
+
     Note: this function is only called when ENABLE_DEC_CENTERING is True.
     Its metric assumes the solar disk fits along the slit axis; when it does
     not, set ENABLE_DEC_CENTERING = False instead of relying on this loop.
     See the switch documentation in CONFIGURATION and docs/USER_GUIDE.md, 9.4.
     """
-    for iteration in range(1, DEC_MAX_CORRECTIONS + 1):
+    offset = _dec_offset()
+    if offset is None:
+        print("  Dec: no signal")
+        return False
+    if abs(offset) < DEC_CENTER_TOLERANCE:
+        print("  Dec: already centered (offset={:+.3f})".format(offset))
+        return True
+
+    dec0 = mount.Dec
+
+    # ── Probe: which way does Dec move, and how strongly does offset follow? ──
+    probe_time = max(0.1, min(DEC_PROBE_ARCSEC / (DEC_NUDGE_SPEED * SIDEREAL), 1.5))
+    print("  Dec: offset={:+.3f}; probe nudge +{:.2f}s".format(offset, probe_time))
+    _dec_nudge(probe_time, +1)
+
+    ddec = (mount.Dec - dec0) * 3600.0
+    if abs(ddec) < 1.0:
+        # The mount did not report a Dec change: nothing to learn and nothing
+        # to undo. Automatic centring cannot work on this mount.
+        print("  Dec: mount.Dec did not change during the probe ({:.1f}\")".format(
+              ddec))
+        return False
+    # The MoveAxis(1,+) direction that raises Dec (or lowers it), from mount.Dec.
+    moveaxis_sign = 1 if ddec > 0 else -1
+
+    offset2 = _dec_offset()
+    if offset2 is None:
+        print("  Dec: no signal after probe")
+        _dec_move_to(dec0, moveaxis_sign)
+        return False
+
+    # Offset change per arcsec of Dec. Its sign is the direction that raises
+    # the imbalance, so the move that zeroes it is -offset/gain.
+    gain = (offset2 - offset) / ddec
+    if abs(offset2 - offset) < DEC_MIN_RESPONSE:
+        # The image barely reacts to Dec: the left/right metric is blind here
+        # (the disk overfills the slit, or the wrong axis). Do not chase noise.
+        print("  Dec: offset does not respond to Dec (change={:+.3f}); "
+              "restoring".format(offset2 - offset))
+        _dec_move_to(dec0, moveaxis_sign)
+        return False
+    print("  Dec: gain={:+.2e} /\"; MoveAxis(1,+) {} Dec".format(
+          gain, "raises" if ddec > 0 else "lowers"))
+
+    offset = offset2
+    prev_abs = abs(offset)
+
+    for iteration in range(2, DEC_MAX_CORRECTIONS + 1):
         check_abort()
-        means = measure_left_right_means()
-        if means is None:
-            print("  Dec: frame read failed")
-            return False
-        l, r = means
-        denom = l + r
-        if denom <= 0:
-            # Both halves dark — likely off-disk or very over-exposed black.
-            # Nothing useful to do; abort centering rather than guess.
-            print("  Dec: no signal")
-            return False
-        # Normalised imbalance in [-1, +1]. Sign tells us which half is brighter,
-        # magnitude how far off-centre we are. Dividing by (L+R) cancels overall
-        # brightness, so the value doesn't depend on exposure.
-        offset = (l - r) / denom  # + => sun pushed left, - => pushed right
-
-        print("  Dec {}: L={:.0f} R={:.0f} offset={:+.3f}".format(
-              iteration, l, r, offset), end="")
-
         if abs(offset) < DEC_CENTER_TOLERANCE:
-            print("  OK")
+            print("  Dec {}: offset={:+.3f}  OK".format(iteration - 1, offset))
             return True
 
-        # Proportional control: nudge time scales with how far off-centre we
-        # are. Cap the upper end so a misread doesn't trigger a long slew, and
-        # the lower end so a tiny nudge still actually moves the mount past
-        # static friction / gear backlash.
-        nudge_time = min(abs(offset) * 8.0, 1.5)
-        nudge_time = max(nudge_time, 0.1)
-        # +offset means left half brighter => sun is pushed left in the frame
-        # => nudge Dec in the direction that moves the sun right (toward center).
-        direction = -1 if offset > 0 else 1
+        # Dec move (arcsec) that would zero the offset, clamped per step and to
+        # the total budget from the start so a misread cannot run away.
+        step = -offset / gain
+        step = max(-DEC_MAX_STEP_ARCSEC, min(DEC_MAX_STEP_ARCSEC, step))
+        total = (mount.Dec - dec0) * 3600.0
+        if abs(total + step) > DEC_MAX_TOTAL_ARCSEC:
+            step = (DEC_MAX_TOTAL_ARCSEC if total + step > 0
+                    else -DEC_MAX_TOTAL_ARCSEC) - total
+        if abs(step) < 1.0:
+            break
+        seconds = max(0.1, min(abs(step) / (DEC_NUDGE_SPEED * SIDEREAL), 1.5))
+        print("  Dec {}: offset={:+.3f}; nudge {:.2f}s {}".format(
+              iteration - 1, offset, seconds, "+" if step > 0 else "-"))
+        _dec_nudge(seconds, moveaxis_sign if step > 0 else -moveaxis_sign)
 
-        # MoveAxis(1, ...) is the Dec axis (axis index 1); axis 0 is RA.
-        mount.MoveAxis(1, direction * DEC_NUDGE_SPEED)
-        time.sleep(nudge_time)
-        mount.Stop()
-        # Brief settle pause so the next measure_left_right_means() reads a
-        # mechanically-still frame rather than one mid-vibration.
-        time.sleep(DEC_SETTLE_TIME)
-        print("  nudge {:.2f}s {}".format(nudge_time, "+" if direction > 0 else "-"))
+        offset = _dec_offset()
+        if offset is None:
+            print("  Dec: no signal")
+            _dec_move_to(dec0, moveaxis_sign)
+            return False
+        if abs(offset) > prev_abs + DEC_DIVERGE_MARGIN:
+            # The correction made it worse: the sign is wrong or the metric is
+            # not what we think. Restore and give up rather than run away.
+            print("  Dec: diverging (|offset| {:.3f} -> {:.3f}); restoring".format(
+                  prev_abs, abs(offset)))
+            _dec_move_to(dec0, moveaxis_sign)
+            return False
+        prev_abs = abs(offset)
 
-    print("  Dec: max corrections")
+    print("  Dec: did not converge (offset={:+.3f}); restoring".format(offset))
+    _dec_move_to(dec0, moveaxis_sign)
     return False
 
 # ── Histogram percentile measurement ──────────────────────────────────────────
@@ -1432,9 +1543,20 @@ def do_full_alignment():
     mount.Stop()
     time.sleep(0.2)
 
+    # Auto-exposure first: a saturated frame can make the two halves of the
+    # Dec metric read the same and blind the centring loop.
+    if ENABLE_AUTO_EXP:
+        print("  Auto-exposure...")
+        auto_exposure()
+
     if ENABLE_DEC_CENTERING:
         print("  Dec centering...")
-        center_dec()
+        if not center_dec():
+            # center_dec() restores Dec on failure; continuing would scan with
+            # the Sun off the slit centre without any warning.
+            print("  Dec centering failed. If the disk overfills the slit, set "
+                  "ENABLE_DEC_CENTERING=False.")
+            return False
     else:
         # Switch: skip the Dec loop entirely. The mount stays at whatever
         # Dec it had after find_solar_limb(); auto-exposure and the scan are
@@ -1446,10 +1568,6 @@ def do_full_alignment():
     # DEC_SETTLE_TIME inside center_dec is too short for the SAL-33 with a
     # 4" OTA — consecutive nudges accumulate mechanical oscillation.
     time.sleep(1.0)
-
-    if ENABLE_AUTO_EXP:
-        print("  Auto-exposure...")
-        auto_exposure()
 
     # We are at the disk centre here: measure the illuminated extent along the
     # slit axis to estimate the slit-axis plate scale (NightScribe).
@@ -2619,8 +2737,8 @@ def run_sequence():
             limb_ra = do_quick_realign()
 
         if limb_ra is False:
-            print("ABORTING: Could not find solar limb.")
-            break
+            print("ABORTING: alignment failed (limb or Dec centring).")
+            return False
 
         # Log (cycle, t, RA, Dec) of the leading limb each cycle so we can
         # report drift against cycle 0 at the end of the session.
@@ -2640,7 +2758,7 @@ def run_sequence():
         record = scan_with_retry(do_quick_realign, None, mosaic_mode=False)
         if record is None:
             print("ABORTING: scan failed after retries.")
-            break
+            return False
         displacement = record["displacement"]
         return_time  = displacement / (RETURN_MULTIPLIER * SIDEREAL)
 

@@ -461,6 +461,16 @@ zero crossing and the loop can push the Sun out of the slit — set
 `ENABLE_DEC_CENTERING = False` in that regime (roughly `FOCAL_LENGTH > 825 mm`
 with a full 3840-px sensor).
 
+The loop no longer assumes the direction of the correction: a short probe
+(`DEC_PROBE_ARCSEC`) measures how the offset responds to Dec and the sign is
+learned from it, so a reversed camera/Dec-axis/meridian orientation can no
+longer turn the loop into positive feedback. If the probe shows the metric does
+not react to Dec, or the loop diverges or cannot converge within the budget
+(`DEC_MAX_STEP_ARCSEC`, `DEC_MAX_TOTAL_ARCSEC`), Dec is restored to where it
+started and `center_dec()` returns `False`; `do_full_alignment()` then aborts
+instead of scanning off-centre. Auto-exposure runs *before* the loop so a
+saturated frame cannot blind the metric.
+
 **Chord method** (mosaic path, `center_dec_chord()`): the RA interval between the
 leading and trailing limb is the **chord** of the disk at the slit's Dec. With
 `R` the solar radius, `S` the effective slit length and `q` the signed Dec offset

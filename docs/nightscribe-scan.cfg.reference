@@ -93,6 +93,16 @@ dec_max_corrections = 8
 dec_nudge_speed = 3
 # Seconds to settle after a nudge.
 dec_settle_time = 0.3
+# Sign/sensitivity probe size for Dec centring (arcsec).
+dec_probe_arcsec = 60
+# Min |offset| change over the probe to trust it.
+dec_min_response = 0.005
+# Max Dec correction per iteration (arcsec).
+dec_max_step_arcsec = 120
+# Max total Dec move from the start (arcsec).
+dec_max_total_arcsec = 600
+# |offset| growth that counts as divergence.
+dec_diverge_margin = 0.02
 # Re-centre Dec between scans of a row if it drifts more than this (arcsec).
 dec_drift_tol_arcsec = 10
 

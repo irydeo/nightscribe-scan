@@ -465,6 +465,16 @@ cruce por cero y el bucle puede sacar el Sol de la rendija — en ese régimen p
 `ENABLE_DEC_CENTERING = False` (aproximadamente `FOCAL_LENGTH > 825 mm` con un
 sensor completo de 3840 px).
 
+El bucle ya no asume la dirección de la corrección: una sonda corta
+(`DEC_PROBE_ARCSEC`) mide cómo responde el offset a la Dec y el signo se aprende
+de ella, así que una orientación invertida de cámara/eje Dec/meridiano ya no
+puede convertirlo en realimentación positiva. Si la sonda muestra que la métrica
+no reacciona a la Dec, o el bucle diverge o no converge dentro del presupuesto
+(`DEC_MAX_STEP_ARCSEC`, `DEC_MAX_TOTAL_ARCSEC`), se restaura la Dec a su posición
+inicial y `center_dec()` devuelve `False`; entonces `do_full_alignment()` aborta
+en vez de barrer descentrado. La auto-exposición se ejecuta *antes* del bucle
+para que un frame saturado no ciegue la métrica.
+
 **Método de la cuerda** (ruta de mosaico, `center_dec_chord()`): el intervalo en
 RA entre el limbo de entrada y el de salida es la **cuerda** del disco a la Dec
 de la rendija. Con `R` el radio solar, `S` la longitud efectiva de la rendija y
