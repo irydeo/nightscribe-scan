@@ -334,7 +334,15 @@ EXP_MAX_ATTEMPTS   = 6
 # measures how long the Sun takes to cross the slit and scales the mount rate so
 # that the sky moves exactly PIXEL_SCALE per frame.
 CALIBRATE_SCAN_RATE    = True
-CALIBRATION_SAMPLES    = 1      # traverses to average (>= 1)
+CALIBRATION_SAMPLES    = 1      # traverses to average per pass (>= 1)
+# The calibration measures the mount rate at the science speed (the speed the
+# scans actually use), then re-measures at the corrected speed and repeats
+# until the residual is small. Measuring at the science speed instead of the
+# fast chord speed is what removes the extrapolation error: the mount's rate
+# per unit is not the same at 16x and at ~5x, which left the science rate ~20%
+# high (short scans and the recon compressed in X).
+CALIBRATION_TOL        = 0.02   # accepted |factor-1| residual
+CALIBRATION_MAX_PASSES = 2      # measurement/correction passes
 # Cross-scan consistency: warn if the measured X/Y or the slit extent drifts by
 # more than this fraction between scans.
 CONSISTENCY_TOL_XY     = 0.03
@@ -448,7 +456,9 @@ CONFIG_SCHEMA = [
     ]),
     ("calibration", [
         ("CALIBRATE_SCAN_RATE", "Self-calibrate the scan rate at session start."),
-        ("CALIBRATION_SAMPLES", "Calibration traverses to average."),
+        ("CALIBRATION_SAMPLES", "Calibration traverses to average per pass."),
+        ("CALIBRATION_TOL", "Accepted rate residual after calibration."),
+        ("CALIBRATION_MAX_PASSES", "Calibration measurement/correction passes."),
         ("CONSISTENCY_TOL_XY", "Warn if X/Y drifts more than this between scans."),
         ("CONSISTENCY_TOL_EXTENT", "Warn if the slit extent drifts more than this."),
         ("SCAN_RETRIES", "Retries per failed scan."),
@@ -743,10 +753,10 @@ def apply_scan_calibration(factor, per_unit=None):
 def sky_rate_per_unit():
     """Sky arcsec/s per multiplier unit: the calibrated value when known.
 
-    The self-calibration measures the mount's real rate per unit at
-    MOSAIC_CHORD_SPEED; using it (instead of the nominal SIDEREAL) makes the
-    logged actual_xy reflect the true X sampling, not the mount's deviation
-    from the nominal sidereal rate.
+    The self-calibration measures the mount's real rate per unit at the science
+    speed; using it (instead of the nominal SIDEREAL) makes the logged actual_xy
+    reflect the true X sampling, not the mount's deviation from the nominal
+    sidereal rate.
     """
     cal = _calibration[0]
     if cal.get("applied") and cal.get("measured_per_unit"):
@@ -1820,10 +1830,10 @@ def scan_rate_calibration_factor(measured_rate, measure_speed, target,
     is ``target / per_unit``; the factor is that divided by the current
     multiplier. Returns None for an unusable measurement.
 
-    This is the piece that was wrong: the old code used
-    ``target / measured_rate`` directly, ignoring that the measurement is taken
-    at ``measure_speed`` (16x), not at the science rate. That made the scan
-    ~4.6x too slow and the recon stretched in X (actual_xy ~4.1 instead of ~1).
+    Callers pass the *science* multiplier as ``measure_speed``, so no rate is
+    extrapolated between speeds: the mount is not necessarily linear across its
+    range, and measuring at 16x while applying the result at ~5x was the cause
+    of the ~20% science-rate error.
     """
     if measured_rate <= 0 or measure_speed <= 0 or scan_multiplier <= 0:
         return None
@@ -1833,21 +1843,17 @@ def scan_rate_calibration_factor(measured_rate, measure_speed, target,
     return (target / per_unit) / scan_multiplier
 
 
-def calibrate_scan_rate():
-    """Self-calibrate the scan multiplier from a disk traversal.
+def _measure_sky_rate(measure_speed, samples=None):
+    """Measure the mount's sky rate while slewing at ``measure_speed``.
 
-    Requires the slit to be near the disk centre in Dec (after Dec centring).
-    Crosses the disk at MOSAIC_CHORD_SPEED, measures the true sky rate from the
-    mount RA delta and the elapsed time, and scales scan_multiplier so the sky
-    moves exactly PIXEL_SCALE * fps per frame (1:1 sampling). Returns the
-    correction factor, or None if it could not be measured.
+    Crosses the solar disk at ``measure_speed`` (sidereal multiplier units) and
+    returns the median sky rate ("/s) from the RA delta and the elapsed time, or
+    None. Requires the slit to be near the disk centre in Dec. ``samples``
+    traverses are averaged (median); it defaults to CALIBRATION_SAMPLES.
     """
-    if not CALIBRATE_SCAN_RATE:
-        return None
-    print("\nScan-rate calibration (target {:.2f}\"/s = {:.3f}\"/px x {:.2f} fps):".format(
-          PIXEL_SCALE * fps, PIXEL_SCALE, fps))
+    samples = max(1, samples if samples is not None else CALIBRATION_SAMPLES)
     rates = []
-    for k in range(max(1, CALIBRATION_SAMPLES)):
+    for k in range(samples):
         if not find_solar_limb(max_search=40):
             print("  Calibration: limb not found")
             return None
@@ -1866,8 +1872,12 @@ def calibrate_scan_rate():
             t0 = time.time()
             travel = (SOLAR_DIAMETER + 3 * MOSAIC_MARGIN_ARCSEC) / \
                      max(0.5, math.cos(math.radians(dec_cal)))
-            timeout = travel / (MOSAIC_CHORD_SPEED * SIDEREAL) + 8.0
-            mount.MoveAxis(0, MOSAIC_CHORD_SPEED)
+            # Generous cap: the mount's rate per unit is not assumed, and the
+            # traverse at the science speed is slow. SIDEREAL is a middle
+            # estimate; the 1.5x margin covers a slow mount without waiting too
+            # long on a normal one.
+            timeout = travel / (measure_speed * SIDEREAL) * 1.5 + 8.0
+            mount.MoveAxis(0, measure_speed)
             while (time.time() - t0) < timeout:
                 check_abort()
                 s = watcher.latest[1]
@@ -1902,7 +1912,9 @@ def calibrate_scan_rate():
             rates.append(rate)
             print("  pass {}: {:.0f}\" in {:.2f}s -> {:.2f}\"/s".format(
                   k + 1, sky_arcsec, dt, rate))
-            # Walk back to just before the leading limb.
+            # Walk back to just before the leading limb. This is repositioning,
+            # not measuring, so use the fast chord speed: otherwise a slow
+            # science traverse would be paid twice.
             back_s = ra_delta / (MOSAIC_CHORD_SPEED * SIDEREAL) + 0.15
             mount.MoveAxis(0, -MOSAIC_CHORD_SPEED)
             time.sleep(back_s)
@@ -1915,32 +1927,66 @@ def calibrate_scan_rate():
                 pass
             watcher.stop()
 
+    if not rates:
+        return None
     rates.sort()
-    rate = rates[len(rates) // 2]
-    per_unit = rate / MOSAIC_CHORD_SPEED
+    return rates[len(rates) // 2]
+
+
+def calibrate_scan_rate():
+    """Self-calibrate the scan multiplier at the science speed.
+
+    The scans run at ``scan_multiplier`` (a few times sidereal), but the mount's
+    rate per unit is not necessarily the same there as at the fast chord speed
+    used by the mosaic traverses. Measuring at the science speed avoids that
+    extrapolation. The mount crosses the disk at the science multiplier, the
+    true sky rate is measured from the RA delta and the elapsed time, and the
+    multiplier is scaled so the sky moves exactly PIXEL_SCALE * fps per frame
+    (1:1 sampling). A second pass re-measures at the corrected speed and repeats
+    until the residual is within CALIBRATION_TOL, so the rate is verified rather
+    than assumed. Returns the last factor, or None if it could not be measured.
+
+    Requires the slit to be near the disk centre in Dec (after Dec centring).
+    """
+    if not CALIBRATE_SCAN_RATE:
+        return None
     target = PIXEL_SCALE * fps
-    factor = scan_rate_calibration_factor(rate, MOSAIC_CHORD_SPEED, target,
-                                          scan_multiplier)
-    if factor is None:
-        print("  Calibration: invalid measurement; keeping {:.2f}x".format(
-              scan_multiplier))
-        return None
-    # Sanity guard: a bad measurement must not be allowed to wreck the scan.
-    # With the corrected formula the factor is a small correction (~1); the old
-    # buggy formula (target/rate) produced ~0.24 here and is rejected.
-    corrected = scan_multiplier * factor * per_unit
-    if not (0.5 * target <= corrected <= 2.0 * target):
-        print("  Calibration: correction out of range ({:.2f}\"/s vs target "
-              "{:.2f}\"/s); keeping {:.2f}x".format(
-                  corrected, target, scan_multiplier))
-        return None
-    apply_scan_calibration(factor, per_unit)
-    _calibration[0] = {"applied": True, "factor": factor,
-                       "measured_rate": rate, "target_rate": target,
-                       "measured_per_unit": per_unit}
-    print("  measured {:.2f}\"/s at {:.1f}x -> {:.2f}\"/s per unit".format(
-          rate, MOSAIC_CHORD_SPEED, per_unit))
-    print("  target {:.2f}\"/s -> factor {:.4f}".format(target, factor))
+    entry_multiplier = scan_multiplier
+    print("\nScan-rate calibration (target {:.2f}\"/s = {:.3f}\"/px x {:.2f} fps):".format(
+          target, PIXEL_SCALE, fps))
+    factor = None
+    for attempt in range(1, CALIBRATION_MAX_PASSES + 1):
+        # Measure at the speed the scans actually use; never extrapolate.
+        measure_speed = scan_multiplier
+        rate = _measure_sky_rate(measure_speed)
+        if rate is None:
+            return None
+        per_unit = rate / measure_speed
+        factor = scan_rate_calibration_factor(rate, measure_speed, target,
+                                              scan_multiplier)
+        if factor is None:
+            print("  Calibration: invalid measurement; keeping {:.2f}x".format(
+                  scan_multiplier))
+            return None
+        # Sanity guard: a bad measurement must not wreck the scan. A good factor
+        # is a modest correction around 1; garbage lands far outside.
+        if not (0.3 <= factor <= 3.0):
+            print("  Calibration: factor {:.3f} out of range; keeping {:.2f}x".format(
+                  factor, scan_multiplier))
+            return None
+        print("  pass {}: measured {:.2f}\"/s at {:.2f}x -> {:.2f}\"/s per unit; "
+              "factor {:.4f}".format(attempt, rate, measure_speed, per_unit,
+                                     factor))
+        apply_scan_calibration(factor, per_unit)
+        _calibration[0] = {"applied": True,
+                           "factor": scan_multiplier / entry_multiplier,
+                           "measured_rate": rate, "target_rate": target,
+                           "measured_per_unit": per_unit}
+        if abs(factor - 1.0) <= CALIBRATION_TOL:
+            print("  Calibration: converged (residual {:+.2%})".format(factor - 1.0))
+            break
+        if attempt == CALIBRATION_MAX_PASSES:
+            print("  Calibration: max passes (residual {:+.2%})".format(factor - 1.0))
     print("  new scan: {:.2f}x ({:.1f}\"/s), duration {:.1f}s".format(
           scan_multiplier, scan_speed, scan_duration))
     return factor
@@ -2981,6 +3027,11 @@ def run_mosaic():
         move_dec_by((mosaic_center_dec[0] - mount.Dec) * 3600.0)
     return True
 # ── Pre-flight info ───────────────────────────────────────────────────────────
+# Scan-rate calibration cost: each pass crosses the disk at the science speed
+# and walks back at the chord speed, plus a limb search.
+calib_pass = (SOLAR_DIAMETER / (scan_multiplier * SIDEREAL)
+              + SOLAR_DIAMETER / (MOSAIC_CHORD_SPEED * SIDEREAL) + 8.0)
+calib_cost = (CALIBRATION_MAX_PASSES * calib_pass) if CALIBRATE_SCAN_RATE else 0.0
 if ENABLE_MOSAIC:
     if MOSAIC_SCANS_PER_ROW < 1:
         raise RuntimeError("MOSAIC_SCANS_PER_ROW must be at least 1.")
@@ -3009,12 +3060,12 @@ if ENABLE_MOSAIC:
         cal_chords = stair_steps + 2 * MOSAIC_CENTER_MAX_ITER + 1
     else:
         cal_chords = 0
-    est_total = (cal_chords * chord_cost
+    est_total = (calib_cost + cal_chords * chord_cost
                  + total_scans * (padded_seconds + scan_duration + 8.0)
                  + mplan_pre["rows"] * mplan_pre["step"] /
                    (MOSAIC_DEC_SPEED * SIDEREAL))
 else:
-    est_first = 15 + padded_seconds + scan_duration + 6
+    est_first = 15 + calib_cost + padded_seconds + scan_duration + 6
     est_fast  = 3 + padded_seconds + scan_duration + 6
     est_total = est_first + (NUM_CYCLES - 1) * est_fast
 

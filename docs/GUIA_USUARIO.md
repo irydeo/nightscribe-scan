@@ -432,12 +432,15 @@ el cielo se mueva exactamente `PIXEL_SCALE` por fotograma. Así se elimina la
 dependencia de que `FOCAL_LENGTH` y el FPS reportado sean exactos. El resultado
 se registra por barrido como `actual_xy` (≈1.000 cuando es correcto).
 
-La calibración mide la tasa del cielo barriendo a `MOSAIC_CHORD_SPEED` (16x) y
-escala el multiplicador de ciencia por la **tasa por unidad**
-(`medida / MOSAIC_CHORD_SPEED`), no por `target / medida`; esto último es
-incorrecto por la velocidad de medida y dejaba el barrido varias veces más
-lento. Una guarda rechaza una corrección que deje la tasa del cielo a más de 2x
-del objetivo, para que una medida mala no arruine la sesión.
+La calibración mide la tasa del cielo **a la velocidad de ciencia** (el
+multiplicador que usan los barridos), no a la velocidad rápida de la cuerda, y
+repite la medida a la velocidad corregida hasta que el residuo queda dentro de
+`CALIBRATION_TOL`. Medir a la velocidad de ciencia importa porque la tasa por
+unidad del monte no es lineal: extrapolar una medida a 16x a ~5x dejaba la tasa
+de ciencia ~20% alta, lo que acortaba los barridos (`FRAMES SHORT`) y comprimía
+el recon en X. La corrección escala el multiplicador de ciencia por la **tasa
+por unidad** medida. Una guarda rechaza un factor fuera de `[0.3, 3]`, para que
+una medida mala no arruine la sesión.
 
 ### 9.3 Eje de la rendija y anisotropía del recon
 

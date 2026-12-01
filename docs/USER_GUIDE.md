@@ -430,12 +430,15 @@ the crossing time against the (ephemeris) diameter, and scales
 the dependence on `FOCAL_LENGTH` and the reported FPS being exact. The result is
 logged per scan as `actual_xy` (≈1.000 when correct).
 
-The calibration measures the sky rate while slewing at `MOSAIC_CHORD_SPEED`
-(16x) and scales the science multiplier by the **rate per unit**
-(`measured / MOSAIC_CHORD_SPEED`), not by `target / measured`; the latter is
-wrong by the measurement speed and made the scan several times too slow. A guard
-rejects a correction that would leave the sky rate more than 2x off the target,
-so a single bad measurement cannot wreck a session.
+The calibration measures the sky rate **at the science speed** (the multiplier
+the scans actually use), not at the fast chord speed, and repeats the
+measurement at the corrected speed until the residual is within
+`CALIBRATION_TOL`. Measuring at the science speed matters because the mount's
+rate per unit is not linear across its range: extrapolating a 16x measurement
+to ~5x left the science rate ~20% high, which shortened the scans (`FRAMES
+SHORT`) and compressed the recon in X. The correction scales the science
+multiplier by the measured **rate per unit**. A guard rejects a factor outside
+`[0.3, 3]`, so a single bad measurement cannot wreck a session.
 
 ### 9.3 Slit axis and recon anisotropy
 

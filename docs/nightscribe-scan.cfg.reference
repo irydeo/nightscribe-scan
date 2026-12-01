@@ -149,6 +149,10 @@ exp_max_attempts = 6
 calibrate_scan_rate = true
 # Calibration traverses to average.
 calibration_samples = 1
+# Accepted rate residual after calibration.
+calibration_tol = 0.02
+# Calibration measurement/correction passes.
+calibration_max_passes = 2
 # Warn if X/Y drifts more than this between scans.
 consistency_tol_xy = 0.03
 # Warn if the slit extent drifts more than this.
