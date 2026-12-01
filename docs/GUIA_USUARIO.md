@@ -228,7 +228,7 @@ corregir** un fallo concreto.
 | Faltan frames | USB / límite de frames | Compara con `duration*fps`; `FRAMES SHORT` | Baja la tasa o revisa el driver |
 | Stack más blando que una toma | Deriva en Dec entre tomas | Recentrado de Dec + log | Revisa `dec_start`; sube la tesela del apilado |
 | Costura de brillo en el mosaico | Exposición distinta entre filas | Fija la exposición una vez | Usa `--normalize gain` |
-| Deriva de seguimiento | Alineación polar | Resumen de deriva RA/Dec al final | Ajusta azimut/altitud según la pista |
+| Deriva de seguimiento | Alineación polar o tasa de seguimiento en Dec | Resumen de deriva RA/Dec al final (`Dec mount` vs `Dec frame`) | Ajusta azimut/altitud según la pista; una deriva en Dec que persiste es la tasa de seguimiento en Dec del monte, no la polar |
 
 ### 6.2 Leer los registros para diagnosticar
 

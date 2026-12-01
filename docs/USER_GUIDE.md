@@ -228,7 +228,7 @@ a specific failure.
 | Missing frames | USB / frame limit | Compares with `duration*fps`; `FRAMES SHORT` | Lower the rate or check the driver |
 | Stack softer than a single frame | Dec drift between frames | Dec re-centring + log | Check `dec_start`; raise the stacking tile |
 | Brightness seam in the mosaic | Exposure differing between rows | Fixes exposure once | Use `--normalize gain` |
-| Tracking drift | Polar alignment | RA/Dec drift summary at the end | Adjust azimuth/altitude as hinted |
+| Tracking drift | Polar alignment or Dec tracking rate | RA/Dec drift summary at the end (`Dec mount` vs `Dec frame`) | Adjust azimuth/altitude as hinted; a Dec drift that persists is the mount's Dec tracking rate, not the polar alignment |
 
 ### 6.2 Reading the logs to diagnose
 

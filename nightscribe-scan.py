@@ -1251,6 +1251,15 @@ def find_solar_limb(max_search=None):
         watcher.stop()
 
 # ── Dec centering ─────────────────────────────────────────────────────────────
+# Mount Dec at the leading limb, captured before the Dec centring moves the
+# axis. The polar-drift summary uses this so the centring corrections are not
+# counted as drift (they used to be, and dominated the number).
+_limb_dec_natural = [None]
+# Cumulative Dec move applied by the Dec centring (arcsec). This is the Sun's
+# frame-referenced Dec drift the loop had to cancel: a polar/tracking error,
+# independent of the mount's reported Dec.
+_dec_correction_total = [0.0]
+
 def _dec_offset():
     """Current (L-R)/(L+R) half-frame imbalance, or None if unusable.
 
@@ -1553,6 +1562,10 @@ def do_full_alignment():
     mount.Stop()
     time.sleep(0.2)
 
+    # Natural Dec at the limb, captured before the centring moves the axis, so
+    # the drift summary is not contaminated by the centring corrections.
+    _limb_dec_natural[0] = mount.Dec
+
     # Auto-exposure first: a saturated frame can make the two halves of the
     # Dec metric read the same and blind the centring loop.
     if ENABLE_AUTO_EXP:
@@ -1561,7 +1574,12 @@ def do_full_alignment():
 
     if ENABLE_DEC_CENTERING:
         print("  Dec centering...")
-        if not center_dec():
+        dec_before_centering = mount.Dec
+        centered = center_dec()
+        # The Dec move the loop applied is the Sun's frame-referenced Dec drift
+        # it had to cancel: a polar/tracking error, independent of mount.Dec.
+        _dec_correction_total[0] += (mount.Dec - dec_before_centering) * 3600.0
+        if not centered:
             # center_dec() restores Dec on failure; continuing would scan with
             # the Sun off the slit centre without any warning.
             print("  Dec centering failed. If the disk overfills the slit, set "
@@ -1595,6 +1613,7 @@ def do_quick_realign(max_search=None):
     print("  Quick realign...")
     if not find_solar_limb(max_search=max_search):
         return False
+    _limb_dec_natural[0] = mount.Dec
     return mount.RA
 
 # ── Chord-based Dec centring ──────────────────────────────────────────────────
@@ -2787,8 +2806,11 @@ def run_sequence():
             return False
 
         # Log (cycle, t, RA, Dec) of the leading limb each cycle so we can
-        # report drift against cycle 0 at the end of the session.
-        limb_dec = mount.Dec
+        # report drift against cycle 0 at the end of the session. Dec is the
+        # natural (pre-centring) pointing, so the centring moves are excluded.
+        limb_dec = _limb_dec_natural[0]
+        if limb_dec is None:
+            limb_dec = mount.Dec
         drift_log.append((cycle + 1, time.time(), limb_ra, limb_dec))
 
         if len(drift_log) > 1:
@@ -3278,22 +3300,43 @@ def run_capture():
             dt   = last[1] - ref[1]
             dra  = ra_diff_arcsec(last[2], ref[2])
             ddec = (last[3] - ref[3]) * 3600
+            rate_ra = dra / dt * 60 if dt > 0 else 0.0
+            # The Sun's frame-referenced Dec drift: what the centring had to
+            # cancel. Independent of the mount's reported Dec, which is the
+            # commanded pointing and can miss a Dec tracking-rate error.
+            dec_frame = _dec_correction_total[0]
+            rate_dec_frame = dec_frame / dt * 60 if dt > 0 else 0.0
 
             print("")
             print("POLAR ALIGNMENT DRIFT")
-            print("RA  : {:+.1f}\"  ({:+.1f}\"/min)".format(dra, dra / dt * 60 if dt > 0 else 0))
-            print("Dec : {:+.1f}\"  ({:+.1f}\"/min)".format(ddec, ddec / dt * 60 if dt > 0 else 0))
+            print("RA        : {:+.1f}\"  ({:+.1f}\"/min)".format(dra, rate_ra))
+            print("Dec mount : {:+.1f}\"  ({:+.1f}\"/min)  (mount pointing)".format(
+                  ddec, ddec / dt * 60 if dt > 0 else 0.0))
+            if ENABLE_DEC_CENTERING:
+                print("Dec frame : {:+.1f}\"  ({:+.1f}\"/min)  "
+                      "(Sun drift the centring cancelled)".format(
+                          dec_frame, rate_dec_frame))
+            print("  (Dec mount is the mount's own pointing drift; Dec frame is "
+                  "the Sun's drift in the slit, the real polar/tracking error.)")
 
-            # If drift exceeds 5"/min in either axis, suggest a polar-alignment
-            # tweak. Large RA drift = azimuth error; large Dec drift = altitude
-            # error. The hints are for the northern hemisphere — flip in the south.
-            if dt > 0 and (abs(dra / dt * 60) > 5 or abs(ddec / dt * 60) > 5):
-                if abs(dra) > abs(ddec):
+            # Polar-alignment hint. Use the frame-referenced Dec when the
+            # centring ran, because mount.Dec can miss a Dec tracking-rate
+            # error. Large RA = azimuth; large Dec = altitude. Northern-
+            # hemisphere hints — flip in the south.
+            dec_hint = dec_frame if ENABLE_DEC_CENTERING else ddec
+            rate_dec = rate_dec_frame if ENABLE_DEC_CENTERING else \
+                       (ddec / dt * 60 if dt > 0 else 0.0)
+            if dt > 0 and (abs(rate_ra) > 5 or abs(rate_dec) > 5):
+                if abs(dra) > abs(dec_hint):
                     print("-> Adjust azimuth slightly {}".format(
                           "east" if dra > 0 else "west"))
                 else:
                     print("-> Adjust altitude slightly {}".format(
-                          "up" if ddec > 0 else "down"))
+                          "up" if dec_hint > 0 else "down"))
+                if ENABLE_DEC_CENTERING and abs(rate_dec) > 5:
+                    print("   If a Dec drift persists after adjusting altitude, "
+                          "it is the mount's Dec tracking rate, not the polar "
+                          "alignment.")
             else:
                 print("-> Alignment is good for solar work.")
 
