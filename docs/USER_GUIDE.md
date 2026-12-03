@@ -13,10 +13,10 @@ own file headers.
 
 It is a capture script for a fast-burst spectroheliograph (SHG). It runs inside
 the SharpCap scripting console and does all the measurement work on the live
-video stream (no temporary files). Two modes:
+video stream (no temporary files). Two modes, selected in the control panel:
 
-- `ENABLE_MOSAIC = False` → **single scan**.
-- `ENABLE_MOSAIC = True` → **multi-row mosaic** with chord-based Dec centring.
+- **Single scan** — one strip per cycle.
+- **Multi-row mosaic** — full-disk coverage with chord-based Dec centring.
 
 NightScribe is a new development, based on Patrick Hsieh's (FlankerOneTwo)
 **SHGScan** project: <https://github.com/FlankerOneTwo/SHGScan>. It keeps the
@@ -35,81 +35,54 @@ integrity checks and session bookkeeping.
 
 **Run**
 
-1. Paste `nightscribe-scan.py` into the SharpCap scripting console and run it.
-   (Or use the control panel, see 2.1.)
-2. The configuration is no longer edited in the script: it lives in
-   `nightscribe-scan.cfg` (see 2.1). If it is missing, the defaults are used.
-3. Read the startup banner. The key lines:
-
-   ```
-   Config: loaded ...\nightscribe-scan.cfg (62 value(s)).
-   Solar diameter: 1934.8" (ephemeris)  Expected disk: 3349 px
-   Scan-rate calibration: ON (self-calibrates X sampling)
-   Mosaic: slit=7.0mm  image scale=...  strip=... step=... rows=...
-   ```
-
-4. When it finishes it leaves `scan_log.csv`, `scan_stats.jsonl` and
+1. In SharpCap, start Live View and set the ROI.
+2. Load `nightscribe-scan.py` in the scripting console and run it. It serves the
+   control panel at <http://127.0.0.1:8765/> (`START_UI = True` is the default).
+3. Open the panel: check the focal length and pixel size on the **optics** tab,
+   then choose single scan or mosaic in the **Session** card.
+4. Press **Start**. It uses the values currently shown; there is nothing to save
+   or edit beforehand.
+5. When it finishes it leaves `scan_log.csv`, `scan_stats.jsonl` and
    `session_meta.json` next to the SER files.
 
-### 2.1 External configuration and control panel
+No configuration file is needed: the panel supplies the values for the session,
+and anything left untouched keeps its default. The startup banner in the
+SharpCap console still shows the expected disk diameter, the scan-rate
+calibration and (in mosaic mode) the row plan.
 
-**Config file.** Everything tunable is in `nightscribe-scan.cfg` (INI, in the
-same folder), editable by hand with any text editor. The project ships a
-**ready-to-use** `nightscribe-scan.cfg`; you only need to set a few values,
-everything else has a default:
+### 2.1 Control panel
 
-```ini
-[optics]
-# Effective focal length at the sensor (mm). Sets the scan rate.
-focal_length = 714
-# Camera pixel size (um).
-pixel_size = 2
+The panel is a compact card (not full screen) served by the script; nothing is
+installed and no configuration file has to be touched. It has:
 
-# Only for a full-disk mosaic:
-[mosaic]
-enable_mosaic = false
-mosaic_slit_length_mm = 7
-mosaic_scans_per_row = 5
-```
-
-The full list of settings (with their defaults) is in
-`docs/nightscribe-scan.cfg.reference`, and `docs/nightscribe-scan.cfg.example`
-is a minimal template if you want to start over. Missing keys use the default;
-lines starting with `#` are ignored. The banner says where it was loaded from.
-You can also point at a path with the `NIGHTSCRIBE_CONFIG` environment variable.
-
-**Control panel (HTML).** It works in **two modes**:
-
-- **With the server** (recommended for capturing): run `nightscribe-scan.py`
-  with `START_UI = True` (the default) in the SharpCap scripting console. It
-  starts a local server on `http://127.0.0.1:8765/`; open it in the browser.
-  Here **Start/Stop** are enabled. With `START_UI = False` the script runs a
-  capture immediately and no panel is started.
-- **As a file**: open `nightscribe-ui.html` directly in Chrome/Edge (embedded
-  schema). You can view and edit all the configuration and profiles, opening
-  and saving `nightscribe-scan.cfg` and `nightscribe-profiles.json` with the
-  corresponding button. **Start/Stop stay disabled** (that needs SharpCap).
-
-The panel is a compact card (not full screen) with:
-
-- **Session** (top): mode (single/mosaic), scans per row, cycles and padding,
-  in plain sight. The control that does not apply to the selected mode is
-  greyed out (scans per row for a single scan, cycles for a mosaic).
+- **Session** (top): mode (single/mosaic), scans per row, cycles and padding, in
+  plain sight. The control that does not apply to the selected mode is greyed
+  out (scans per row for a single scan, cycles for a mosaic).
+- **Tabs**: one per settings group — **optics**, **scan**, **fps**, **limb**,
+  **dec**, **mosaic**, **exposure**, **calibration**, **logging** — with every
+  field and its help. For a first run you normally only need **optics** (focal
+  length and pixel size).
 - **Profiles**: create (asking for the **telescope data**: name, description,
   focal length, aperture, camera and notes), apply (**Apply & save** writes the
   `.cfg` in one step), duplicate, rename, delete, import and export. The active
   profile is marked; the JSON is v2 with `meta` (telescope) and `config`
   blocks.
-- **Configuration**: every schema field with its help; "Save config" writes
-  `nightscribe-scan.cfg`.
 - **Status** and **connection** (server or file mode).
 
 **Start always uses the values currently shown in the panel**, so there is no
 need to save first; **Save config** only persists them to `nightscribe-scan.cfg`
 for the next session.
 
-The embedded schema is regenerated from the script with
-`python3 tools/build_ui.py`.
+> **Note — panel as a file.** You can open `nightscribe-ui.html` directly in
+> Chrome/Edge to view and edit the settings and profiles without SharpCap,
+> opening and saving `nightscribe-scan.cfg` and `nightscribe-profiles.json` with
+> the corresponding button. **Start/Stop stay disabled**: capturing needs the
+> server, i.e. `nightscribe-scan.py` running in SharpCap.
+
+Advanced: every key and default is listed in
+`docs/nightscribe-scan.cfg.reference`, and `docs/nightscribe-scan.cfg.example` is
+a minimal template. The embedded schema in the panel is regenerated from the
+script with `python3 tools/build_ui.py`.
 
 ---
 
@@ -591,7 +564,7 @@ eye. The panel also shows the edge orientation it found.
 
 - `nightscribe-scan.py` — capture script (config block, `scan_once()`,
   `calibrate_scan_rate()`, `measure_slit_scale()`).
-- `nightscribe-scan.cfg` (ready) / `docs/nightscribe-scan.cfg.example` / `docs/nightscribe-scan.cfg.reference` — configuration.
+- `nightscribe-scan.cfg` (optional persistence) / `docs/nightscribe-scan.cfg.example` / `docs/nightscribe-scan.cfg.reference` — advanced configuration.
 - `nightscribe-ui.html` — control panel served by the script (profiles, config, start/stop).
 - `nightscribe-focus.py` — focus aid (spectrograph, collimator, telescope).
 - `tools/build_ui.py` — regenerates the panel's embedded schema.

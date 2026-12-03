@@ -8,11 +8,11 @@ Hsieh's (FlankerOneTwo) [SHGScan](https://github.com/FlankerOneTwo/SHGScan),
 keeping its event-driven architecture and adding self-calibration, live
 geometry measurement, capture-integrity checks and session bookkeeping.
 
-Two capture modes:
+Two capture modes, selected in the control panel:
 
-- **Single scan** (`ENABLE_MOSAIC = False`) — one strip per cycle.
-- **Multi-row mosaic** (`ENABLE_MOSAIC = True`) — full-disk coverage with
-  automatic chord-based Dec centring.
+- **Single scan** — one strip per cycle.
+- **Multi-row mosaic** — full-disk coverage with automatic chord-based Dec
+  centring.
 
 The script only captures. Stacking the scans of a row and stitching the rows
 are done outside SharpCap, either with JSol'Ex or with the two tools included
@@ -48,27 +48,33 @@ here.
 
 ## Quick start
 
-1. Edit `nightscribe-scan.cfg` (shipped ready to use): you normally only need
-   to set `focal_length` and `pixel_size` under `[optics]` (plus the `[mosaic]`
-   keys if you capture a full-disk mosaic); every other setting has a default.
-   The complete list is in `docs/nightscribe-scan.cfg.reference`.
-2. Connect the camera and mount in SharpCap, start Live View and set the ROI.
-3. Load `nightscribe-scan.py` in the SharpCap scripting console and run it. It
-   opens the control panel at <http://127.0.0.1:8765/> by default; use it to
-   Start/Stop. Set `START_UI = False` to run a capture directly instead.
-4. Read the startup banner: check the expected disk diameter, the scan-rate
-   calibration and (in mosaic mode) the row plan.
+1. Connect the camera and mount in SharpCap, start Live View and set the ROI.
+2. Load `nightscribe-scan.py` in the SharpCap scripting console and run it. It
+   serves the control panel at <http://127.0.0.1:8765/> by default
+   (`START_UI = True`).
+3. Open the panel and check the **optics** tab (focal length and pixel size);
+   choose single scan or mosaic in the **Session** card.
+4. Press **Start**. It uses the values shown in the panel, so nothing has to be
+   saved or edited beforehand.
 5. When the session finishes, the SER files plus `scan_log.csv`,
    `scan_stats.jsonl` and `session_meta.json` are left in the capture folder.
+
+No configuration file is needed: the panel supplies the values for the session
+(anything left untouched keeps its default). **Save config** only persists what
+you see to `nightscribe-scan.cfg` for the next run. To start a capture directly
+without the panel, set `START_UI = False`.
 
 ## Documentation
 
 - User guide (English): [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - Guía de usuario (español): [docs/GUIA_USUARIO.md](docs/GUIA_USUARIO.md)
-- Configuration template: [docs/nightscribe-scan.cfg.example](docs/nightscribe-scan.cfg.example)
-- Full configuration reference: [docs/nightscribe-scan.cfg.reference](docs/nightscribe-scan.cfg.reference)
 - Focus aid: `nightscribe-focus.py` (see the user guide)
 - Post-processing tools: [tools/](tools/)
+
+Advanced configuration (not needed to get started):
+
+- Full configuration reference: [docs/nightscribe-scan.cfg.reference](docs/nightscribe-scan.cfg.reference)
+- Minimal configuration template: [docs/nightscribe-scan.cfg.example](docs/nightscribe-scan.cfg.example)
 
 The user guide covers the quick start, every feature and, in its *Deep dive*
 section, the geometry and the reasons behind the design.
